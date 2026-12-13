@@ -110,6 +110,15 @@ published on PyPI and consumed by the Home Assistant integration
   that would be a plausible-looking but wrong value. Void elements such as `<input>` have no end tag and are read as
   they are; a cut-off `<input>` tag is dropped, so its field reads as unknown too. A regex that tries to cover these
   cases outgrows SonarQube's regex complexity limit (S5843) and still misses some of them.
+- [ ] **Binary formats follow their specification:** a reader of a binary answer (the doorstation JPEG in
+  `doorstation.py`) walks the structure as the standard defines it: marker prefix and fill bytes, a segment length
+  that counts itself, segments without a length field, stuffed bytes and restart markers inside a scan, an EOI inside
+  an embedded thumbnail. A structure that is incomplete or inconsistent raises `ComexioDataError` (or reads as
+  unknown), never returns a prefix as the whole image (RS-006, 100 findings).
+- [ ] **Other scraped HTML is not read with a loose regex either:** a value taken from a page outside a form (the
+  extension counters read in `onewire.py`, element attributes) is matched on the exact tag, `id` and `class` as a
+  browser sees them, with quote style, attribute order and whitespace free, and a count or value out of any plausible
+  range is rejected as a changed page, not used (RS-006, 100 findings).
 - **Parser work per tag stays bounded:** whatever `_FormParser` does for one tag may search the open elements or the
   active formatting elements, but only because `_check_depth` keeps both at `_MAX_OPEN_ELEMENTS` (a deeper page
   raises `ComexioDataError`). A new list that grows with the page, or a search that bypasses that bound, makes a
