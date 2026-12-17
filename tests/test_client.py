@@ -29,6 +29,7 @@ from aiocomexio import (
     ComexioResponseError,
     IoAddress,
     LiveStates,
+    OsUpdate,
     SystemInfo,
     TimeServerSettings,
     session_kwargs,
@@ -2116,6 +2117,61 @@ async def test_get_uptime_login_form_raises(logged_in: ComexioClient, comexio: F
 
     with pytest.raises(ComexioAuthenticationError):
         await logged_in.get_uptime()
+
+
+_OS_UPDATE_PATH = "/admin/admin_dashboard/check_for_update/"
+_OS_UPDATE_ANSWER = {
+    "ok": True,
+    "firmware": "version=11.1.6",
+    "firmware_date": "time=2026.12.15-12:09:17",
+    "beta_firmware": "version=11.1 beta=1",
+    "beta_firmware_date": "time=2026.05.12-04:55:47",
+}
+
+
+async def test_check_os_update(logged_in: ComexioClient, comexio: FakeComexio) -> None:
+    comexio.serve_json("GET", _OS_UPDATE_PATH, _OS_UPDATE_ANSWER)
+
+    assert await logged_in.check_os_update() == OsUpdate(release_version="11.1.6")
+
+    (request,) = comexio.received_at("GET", _OS_UPDATE_PATH)
+    assert request.query == {}
+    assert request.xhr
+    assert urlsplit(request.referer or "").path == _SYSTEM_DASHBOARD_PATH
+
+
+async def test_check_os_update_non_json_answer_raises(logged_in: ComexioClient, comexio: FakeComexio) -> None:
+    comexio.serve_text("GET", _OS_UPDATE_PATH, "kein JSON")
+
+    with pytest.raises(ComexioDataError) as err:
+        await logged_in.check_os_update()
+    assert str(err.value) == "OS update answer is not JSON: 'kein JSON'"
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"ok": False, "firmware": "version=11.1.6"},
+        {"ok": True},
+        {"ok": True, "firmware": "version=beta"},
+        ["version=11.1.6"],
+        None,
+    ],
+)
+async def test_check_os_update_without_a_release_version_raises(
+    logged_in: ComexioClient, comexio: FakeComexio, payload: Any
+) -> None:
+    comexio.serve_json("GET", _OS_UPDATE_PATH, payload)
+
+    with pytest.raises(ComexioDataError):
+        await logged_in.check_os_update()
+
+
+async def test_check_os_update_login_form_raises(logged_in: ComexioClient, comexio: FakeComexio) -> None:
+    comexio.serve_text("GET", _OS_UPDATE_PATH, LOGIN_PAGE)
+
+    with pytest.raises(ComexioAuthenticationError):
+        await logged_in.check_os_update()
 
 
 async def test_is_logged_in(logged_in: ComexioClient, comexio: FakeComexio) -> None:

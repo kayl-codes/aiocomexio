@@ -42,6 +42,7 @@ from .exceptions import (
 )
 from .extension import DOORSTATION_TYPE_ID, ExtensionInfo
 from .onewire import OneWireSensor, OneWireStatus
+from .os_update import OsUpdate, fetch_release_notes, is_newer_version, parse_release_notes
 from .scrape import TimeServerSettings
 from .session import (
     DEFAULT_KEEPALIVE_TIMEOUT_SEC,
@@ -93,6 +94,7 @@ __all__ = [
     "LiveStates",
     "OneWireSensor",
     "OneWireStatus",
+    "OsUpdate",
     "PlacedModuleBlock",
     "RawConfig",
     "SystemInfo",
@@ -110,10 +112,13 @@ __all__ = [
     "doorstation_picture_file_path",
     "fetch_certificate",
     "fetch_certificate_fingerprint",
+    "fetch_release_notes",
     "format_fingerprint",
     "io_written_over_admin_session",
     "is_local_address",
+    "is_newer_version",
     "normalize_fingerprint",
+    "parse_release_notes",
     "progress_trace_config",
     "same_authority",
     "session_kwargs",
