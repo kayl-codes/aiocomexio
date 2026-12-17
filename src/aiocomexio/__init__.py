@@ -42,7 +42,7 @@ from .exceptions import (
 )
 from .extension import DOORSTATION_TYPE_ID, ExtensionInfo
 from .onewire import OneWireSensor, OneWireStatus
-from .os_update import OsUpdate, fetch_release_notes, is_newer_version, parse_release_notes
+from .os_update import OsUpdate, fetch_release_notes, is_newer_version, parse_release_notes, version_tuple
 from .scrape import TimeServerSettings
 from .session import (
     DEFAULT_KEEPALIVE_TIMEOUT_SEC,
@@ -122,4 +122,5 @@ __all__ = [
     "progress_trace_config",
     "same_authority",
     "session_kwargs",
+    "version_tuple",
 ]
