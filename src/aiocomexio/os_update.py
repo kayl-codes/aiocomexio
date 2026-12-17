@@ -17,7 +17,7 @@ from typing import Any
 
 import aiohttp
 
-from .exceptions import ComexioConnectionError, ComexioDataError
+from .exceptions import ComexioConnectionError, ComexioDataError, ComexioRequestRejectedError
 
 RELEASE_NOTES_URL = "https://www.comexio.com/firmware-download/"
 
@@ -37,6 +37,8 @@ _HEADING_RE = re.compile(r"<h4[\s>]", re.IGNORECASE)
 _VERSION_RE = re.compile(r"\d{1,6}(?:\.\d{1,6}){1,3}", re.ASCII)
 _WHITESPACE_RE = re.compile(r"\s+")
 _ELLIPSIS = "..."
+# The progress text of a running update is a few lines; the cap only keeps a wrong answer from filling memory.
+MAX_OS_UPDATE_INFO_CHARS = 2000
 
 
 @dataclass(frozen=True, slots=True)
@@ -48,6 +50,46 @@ class OsUpdate:
     """
 
     release_version: str
+
+
+@dataclass(frozen=True, slots=True)
+class OsUpdateStatus:
+    """Progress of an OS update Comexio is installing (``get_auto_update_status``).
+
+    running is False when Comexio is not installing: not started, finished, or possibly failed. So it does not
+    prove success, only a changed version (get_server_version) does. info is Comexio's own progress text,
+    shortened, possibly empty. While the update restarts Comexio the request fails instead.
+    """
+
+    running: bool
+    info: str
+
+
+def parse_os_update_started(payload: Any) -> None:
+    """Check the answer of ``init_auto_update``: Comexio took the update job.
+
+    Raises ComexioRequestRejectedError if Comexio refused it (``ok`` is false) and ComexioDataError for any other
+    answer without ``ok`` true: then it is unknown whether the installation started.
+    """
+    ok = payload.get("ok") if isinstance(payload, dict) else None
+    if ok is False:
+        raise ComexioRequestRejectedError(f"Comexio did not start the OS update: {_excerpt(payload)}")
+    if ok is not True:
+        raise ComexioDataError(f"OS update start answer does not say whether it started: {_excerpt(payload)}")
+
+
+def parse_os_update_status(payload: Any) -> OsUpdateStatus:
+    """The progress of the update from the answer of ``get_auto_update_status``.
+
+    Raises ComexioDataError if the answer is no object or ``running`` is no boolean.
+    """
+    if not isinstance(payload, dict) or not isinstance(payload.get("running"), bool):
+        raise ComexioDataError(f"OS update status carries no running flag: {_excerpt(payload)}")
+    info = payload.get("info")
+    text = _WHITESPACE_RE.sub(" ", info).strip() if isinstance(info, str) else ""
+    if len(text) > MAX_OS_UPDATE_INFO_CHARS:
+        text = text[: MAX_OS_UPDATE_INFO_CHARS - len(_ELLIPSIS)] + _ELLIPSIS
+    return OsUpdateStatus(running=payload["running"], info=text)
 
 
 def parse_os_update(payload: Any) -> OsUpdate:

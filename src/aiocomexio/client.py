@@ -83,7 +83,13 @@ from .onewire import (
     parse_onewire_device_count,
     parse_onewire_status,
 )
-from .os_update import OsUpdate, parse_os_update
+from .os_update import (
+    OsUpdate,
+    OsUpdateStatus,
+    parse_os_update,
+    parse_os_update_started,
+    parse_os_update_status,
+)
 from .scrape import (
     TimeServerSettings,
     parse_comexio_version,
@@ -156,6 +162,11 @@ _API_SETTINGS_PATH = "/admin/api/home"
 _SYSTEM_DASHBOARD_PATH = "/admin/admin_dashboard/home/"
 _RUN_DURATION_PATH = "/admin/admin_dashboard/run_duration"
 _OS_UPDATE_PATH = "/admin/admin_dashboard/check_for_update/"
+_OS_UPDATE_START_PATH = "/admin/admin_dashboard/init_auto_update/"
+_OS_UPDATE_STATUS_PATH = "/admin/admin_dashboard/get_auto_update_status/"
+_SERVER_VERSION_PATH = "/admin/admin_dashboard/serverversion/"
+# The form field "beta" of the dashboard's own button for the release channel ("install_now_auto('standard')").
+_OS_UPDATE_CHANNEL = "standard"
 _API_PATH = "/api/"
 # A request that comes after at least this long without any answer gets a debug line even if it succeeds.
 _IDLE_LOG_MIN_SEC = 5.0
@@ -1391,11 +1402,65 @@ class ComexioClient:
         body = await self._request_admin_text(
             "GET", _OS_UPDATE_PATH, what="OS update check", headers=self._xhr_headers(_SYSTEM_DASHBOARD_PATH)
         )
-        try:
-            payload = json.loads(body)
-        except (ValueError, RecursionError) as err:
-            raise ComexioDataError(f"OS update answer is not JSON: {_excerpt(body)}") from err
+        payload = _json_answer(body, "OS update answer")
         return parse_os_update(payload)
+
+    async def start_os_update(self, *, connected: bool = False) -> None:
+        """Start the installation of the offered OS release (the dashboard's "install now", release channel).
+
+        Comexio restarts when the installation is done, so the connection ends while it runs: follow it with
+        get_os_update_status and, once Comexio answers again, get_server_version. connected=True updates the
+        connected extension modules too (the dashboard's checkbox). The request is sent once and never repeated:
+        a second start must not follow a first one that was taken but not answered.
+
+        Raises ComexioAuthenticationError if the session is no longer logged in and ComexioRequestRejectedError if
+        Comexio refused the job. After ComexioConnectionError (no answer), ComexioResponseError (HTTP error status)
+        or ComexioDataError (unreadable answer) it is unknown whether the installation started: ask
+        get_os_update_status before any second start.
+        """
+        body = await self._request_admin_text(
+            "POST",
+            _OS_UPDATE_START_PATH,
+            what="OS update start",
+            data={"beta": _OS_UPDATE_CHANNEL, "connected": "true" if connected else "false"},
+            headers=self._xhr_headers(_SYSTEM_DASHBOARD_PATH),
+        )
+        payload = _json_answer(body, "OS update start answer")
+        parse_os_update_started(payload)
+
+    async def get_os_update_status(self) -> OsUpdateStatus:
+        """Whether an OS update is being installed, with Comexio's progress text.
+
+        While Comexio restarts (at the end of an update) the request fails: with ComexioConnectionError (no answer),
+        ComexioResponseError (HTTP error status), ComexioDataError (not the expected JSON) or
+        ComexioAuthenticationError (the restart ends the session). After a confirmed start, each of them can simply
+        mean "no answer yet".
+        """
+        body = await self._request_admin_text(
+            "POST",
+            _OS_UPDATE_STATUS_PATH,
+            what="OS update status",
+            data={"rnd": str(secrets.randbelow(10**9))},
+            headers=self._xhr_headers(_SYSTEM_DASHBOARD_PATH),
+        )
+        payload = _json_answer(body, "OS update status")
+        return parse_os_update_status(payload)
+
+    async def get_server_version(self) -> str:
+        """The version text Comexio reports for itself (the dashboard's "current version", as Comexio words it).
+
+        Raises ComexioDataError if the answer is not JSON or has no ``version`` string. While Comexio restarts it can
+        also raise ComexioConnectionError, ComexioResponseError or ComexioAuthenticationError, as
+        get_os_update_status does.
+        """
+        body = await self._request_admin_text(
+            "GET", _SERVER_VERSION_PATH, what="Server version", headers=self._xhr_headers(_SYSTEM_DASHBOARD_PATH)
+        )
+        payload = _json_answer(body, "Server version answer")
+        version = payload.get("version") if isinstance(payload, dict) else None
+        if not isinstance(version, str) or not version.strip():
+            raise ComexioDataError(f"Server version answer carries no version: {_excerpt(payload)}")
+        return version.strip()
 
     async def check_extension_firmware(self) -> list[dict[str, Any]]:
         """Available firmware updates for the base module and every extension on the local bus.
@@ -4789,6 +4854,14 @@ def _status_error(what: str, status: int, body: str | None) -> ComexioResponseEr
     """ComexioResponseError for an HTTP error status, the body excerpt appended to the message."""
     message = f"{what} failed: HTTP {status}"
     return ComexioResponseError(f"{message}: {body}" if body else message, status=status, body=body)
+
+
+def _json_answer(body: str, what: str) -> Any:
+    """The decoded JSON of an answer body; ComexioDataError "<what> is not JSON" if it is none."""
+    try:
+        return json.loads(body)
+    except (ValueError, RecursionError) as err:
+        raise ComexioDataError(f"{what} is not JSON: {_excerpt(body)}") from err
 
 
 def _excerpt(value: Any, limit: int = 200) -> str:

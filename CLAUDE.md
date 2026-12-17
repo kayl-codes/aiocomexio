@@ -67,6 +67,19 @@ Beta. The move out of the integration, in order:
      login cookie must not go to another host); the page is untrusted: capped (2 MiB, also inflated), plain text
      only, at most 20 entries of 200 characters. The Referer of the update call is the system dashboard (assumed,
      not measured live).
+   - Done: installing the OS update (same module): `start_os_update(connected=False)` → `POST
+     /admin/admin_dashboard/init_auto_update/` (form `beta=standard`, `connected=true|false` = the dashboard's
+     "update connected extensions too" box; answer `{"ok": true}`; `ok: false` is `ComexioRequestRejectedError`,
+     any other answer `ComexioDataError` = unknown whether it started),
+     `get_os_update_status()` → `OsUpdateStatus(running, info)` from `POST .../get_auto_update_status/` (form `rnd`;
+     the dashboard polls it every 2.5 s; `info` is Comexio's progress text, whitespace folded, at most 2000
+     characters) and `get_server_version()` → the `version` text of `GET .../serverversion/`. Read from the
+     dashboard script (OS 11.1.5), not run against a live update. **The start is sent once, never repeated**
+     (`_request_text` does not retry): a start Comexio took but did not answer must not become two. Comexio restarts
+     at the end of the installation, so the status read fails until it is back (`ComexioConnectionError`,
+     `ComexioResponseError`, `ComexioDataError`, or `ComexioAuthenticationError` for a login form): the caller treats
+     that as progress, not as an error. The
+     configuration download of the dashboard (`download_configuration`) is not covered yet.
    - Done: TLS settings of a Web-IO device (`get_webio_device_tls` → `WebioTlsSettings`: certificate check and key
      pin, read from the device form on `/admin/web_io/home`); `update_webio_device_address(..., keep_tls=True)`
      saves them unchanged instead of resetting them (default `False` keeps the old reset).
