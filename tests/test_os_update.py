@@ -382,17 +382,23 @@ async def test_fetch_release_notes_page_with_other_versions_only_has_no_notes(
 async def test_fetch_release_notes_follows_a_few_redirects_but_not_a_chain(
     monkeypatch: pytest.MonkeyPatch, notes_server: Any
 ) -> None:
-    async def handler(request: web.Request) -> web.StreamResponse:
-        hops = int(request.query.get("hop", "0"))
-        if hops < int(request.query["to"]):
-            raise web.HTTPFound(f"/?hop={hops + 1}&to={request.query['to']}")
+    redirects_left = 0
+
+    async def handler(_: web.Request) -> web.StreamResponse:
+        nonlocal redirects_left
+        if redirects_left > 0:
+            redirects_left -= 1
+            raise web.HTTPFound("/")
         return web.Response(text="<h4>11.1.6:</h4><ul><li>a</li></ul>", content_type="text/html")
 
     url = await notes_server(handler)
-    assert await _fetch(monkeypatch, f"{url}?to=2") == ("a",)
+    redirects_left = os_update_module.MAX_RELEASE_NOTES_REDIRECTS - 1
+    assert await _fetch(monkeypatch, url) == ("a",)
+    redirects_left = os_update_module.MAX_RELEASE_NOTES_REDIRECTS
     with pytest.raises(ComexioConnectionError) as err:
-        await _fetch(monkeypatch, f"{url}?to=3")
-    assert str(err.value).startswith("Release notes page not reachable: ")
+        await _fetch(monkeypatch, url)
+    assert str(err.value) == "Release notes page not reachable: TooManyRedirects"
+    assert isinstance(err.value.__cause__, aiohttp.TooManyRedirects)
 
 
 async def test_fetch_release_notes_refuses_a_gzip_bomb(monkeypatch: pytest.MonkeyPatch, notes_server: Any) -> None:

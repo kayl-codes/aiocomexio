@@ -25,6 +25,8 @@ RELEASE_NOTES_URL = "https://www.comexio.com/firmware-download/"
 MAX_RELEASE_NOTES_PAGE_BYTES = 2 * 1024 * 1024
 _READ_CHUNK_BYTES = 64 * 1024
 RELEASE_NOTES_TIMEOUT_SEC = 20.0
+# Redirects the page may take before the fetch gives up: the fetch follows this many and refuses one more.
+MAX_RELEASE_NOTES_REDIRECTS = 3
 MAX_RELEASE_NOTE_ITEMS = 20
 MAX_RELEASE_NOTE_CHARS = 200
 
@@ -107,8 +109,11 @@ def parse_release_notes(page: str, version: str) -> tuple[str, ...]:
     return tuple(reader.items)
 
 
-class _BlockRead(Exception):  # noqa: N818 - a signal that the wanted block is read, not an error
-    """Raised by the reader to stop the parser as soon as the block of the version is complete."""
+class _BlockRead(Exception):
+    """Raised by the reader to stop the parser as soon as the block of the version is complete.
+
+    A signal, not an error, hence no `Error` suffix.
+    """
 
 
 class _ReleaseNotesReader(HTMLParser):
@@ -194,7 +199,7 @@ async def fetch_release_notes(session: aiohttp.ClientSession, version: str) -> t
         async with session.get(
             RELEASE_NOTES_URL,
             timeout=aiohttp.ClientTimeout(total=RELEASE_NOTES_TIMEOUT_SEC),
-            max_redirects=3,
+            max_redirects=MAX_RELEASE_NOTES_REDIRECTS,
             headers={"Accept-Encoding": "gzip, identity"},
             auto_decompress=False,
         ) as resp:
