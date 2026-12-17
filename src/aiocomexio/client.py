@@ -83,6 +83,7 @@ from .onewire import (
     parse_onewire_device_count,
     parse_onewire_status,
 )
+from .os_update import OsUpdate, parse_os_update
 from .scrape import (
     TimeServerSettings,
     parse_comexio_version,
@@ -154,6 +155,7 @@ _EXTENSION_EDIT_PATH = "/admin/extension/edit/"
 _API_SETTINGS_PATH = "/admin/api/home"
 _SYSTEM_DASHBOARD_PATH = "/admin/admin_dashboard/home/"
 _RUN_DURATION_PATH = "/admin/admin_dashboard/run_duration"
+_OS_UPDATE_PATH = "/admin/admin_dashboard/check_for_update/"
 _API_PATH = "/api/"
 # A request that comes after at least this long without any answer gets a debug line even if it succeeds.
 _IDLE_LOG_MIN_SEC = 5.0
@@ -1377,6 +1379,23 @@ class ComexioClient:
         if uptime is None:
             raise ComexioDataError(f"Uptime answer carries no parseable duration: {_excerpt(data)}")
         return uptime
+
+    async def check_os_update(self) -> OsUpdate:
+        """The Comexio OS version Comexio offers on its release channel (the beta channel is ignored).
+
+        Comexio asks its update server, which takes several seconds (about 8 s measured): call it rarely
+        (a few times a day), never on a regular poll, and never inside a request chain that must stay short.
+        Raises ComexioAuthenticationError if the session is no longer logged in, ComexioConnectionError if the
+        request fails and ComexioDataError if the answer is no JSON, reports no success or names no version.
+        """
+        body = await self._request_admin_text(
+            "GET", _OS_UPDATE_PATH, what="OS update check", headers=self._xhr_headers(_SYSTEM_DASHBOARD_PATH)
+        )
+        try:
+            payload = json.loads(body)
+        except (ValueError, RecursionError) as err:
+            raise ComexioDataError(f"OS update answer is not JSON: {_excerpt(body)}") from err
+        return parse_os_update(payload)
 
     async def check_extension_firmware(self) -> list[dict[str, Any]]:
         """Available firmware updates for the base module and every extension on the local bus.

@@ -59,6 +59,14 @@ Beta. The move out of the integration, in order:
      file name comes from the device and ends up in a URL path, so only plain `.jpg` names pass
      (`is_plain_picture_name`); the list format is read from the Comexio OS 11.1.5 board script, not from a
      Doorstation with pictures (order, limit, proxy login unproven).
+   - Done: the Comexio OS update (`os_update.py`): `check_os_update()` → `OsUpdate(release_version)` from
+     `GET /admin/admin_dashboard/check_for_update/` (Comexio asks its update server, about 8 s: rarely, never on a
+     poll; the beta channel is ignored), `is_newer_version(offered, installed)` (numbers, zero-padded, `False` for
+     anything that is no dotted version), and `fetch_release_notes(session, version)` / `parse_release_notes` for the
+     manufacturer's public download page. That fetch takes the **caller's** session, never the Comexio one (its
+     login cookie must not go to another host); the page is untrusted: capped (2 MiB, also inflated), plain text
+     only, at most 20 entries of 200 characters. The Referer of the update call is the system dashboard (assumed,
+     not measured live).
    - Done: TLS settings of a Web-IO device (`get_webio_device_tls` → `WebioTlsSettings`: certificate check and key
      pin, read from the device form on `/admin/web_io/home`); `update_webio_device_address(..., keep_tls=True)`
      saves them unchanged instead of resetting them (default `False` keeps the old reset).
