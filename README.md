@@ -13,8 +13,9 @@ provide the communication layer of the
 > lifecycle (including the command protocol, HTTP or HTTPS), marker / KNX object management and
 > function plan editing — plans, elements, wires, block instance settings, scene blocks and
 > Quantum modules with their configs, run / stop, 1-Wire sensors, Doorstation detection with a
-> camera snapshot, the settings of an extension (its IP address)
-> (`ComexioClient`), admin page scraping (`aiocomexio.scrape`), config parsing
+> camera snapshot, the settings of an extension (its IP address), the Comexio OS update (check for a new version,
+> its release notes, install it and follow the progress)
+> (`ComexioClient`, `aiocomexio.os_update`), admin page scraping (`aiocomexio.scrape`), config parsing
 > (`aiocomexio.config`, including Quickbus devices such as Multitouch panels and their IOs), KNX
 > DPT tables (`aiocomexio.knx`), Web-IO command builders (`aiocomexio.webio`, with separate
 > classes for Quickbus IOs and 1-Wire sensors), function plan rendering
@@ -315,6 +316,50 @@ The Doorstation serves the same stream under its own address, reportedly without
 use it, keep the Doorstation in a network segment that only trusted hosts can reach. The picture list
 and the file paths are read from the page logic of Comexio OS 11.1.5 and not yet checked against a
 Doorstation with stored pictures; whether the proxy serves a picture without a login is not known.
+
+### Comexio OS update
+
+The client reads the version Comexio offers, can start the installation and follow it. All calls need the admin
+session (`login()` first), except `fetch_release_notes`, which does not talk to Comexio at all.
+
+- `check_os_update()` returns `OsUpdate(release_version)`, the version on the release channel ("11.1.6"; the beta
+  channel is ignored). Comexio asks its update server for it, which takes about 8 s: call it a few times a day, never
+  on a regular poll. An answer that is no JSON, reports no success or names no version raises `ComexioDataError`.
+- `is_newer_version(offered, installed)` compares two dotted versions as numbers, a shorter one padded with zeros
+  (`"11.2"` equals `"11.2.0"`). It is `False` when either is no dotted version, so an unreadable text never reads as
+  an update. `version_tuple(version)` gives the numbers, or `None`.
+- `fetch_release_notes(session, version)` reads the entries listed for `version` on the manufacturer's public
+  download page and returns them as a tuple of plain-text strings (`()` if the page lists none).
+  `parse_release_notes(page, version)` does the same for a page you already hold. Pass **your own** session, never the
+  one that holds the Comexio login cookie: it would hand that cookie to another host. The page is untrusted: the read
+  is capped (2 MiB, also after inflating), only text comes back (no markup), at most 20 entries of 200 characters.
+  A page that cannot be reached or answers with an error status raises `ComexioConnectionError`; a page that is too
+  long, uses a coding other than gzip, or lists no version heading at all raises `ComexioDataError`.
+- `start_os_update(connected=False)` installs the offered release (the dashboard's "install now");
+  `connected=True` updates the connected extension modules too. A refusal by Comexio raises
+  `ComexioRequestRejectedError`. **The start is sent once and never repeated**, so a start that Comexio took but did
+  not answer cannot become two. After `ComexioConnectionError`, `ComexioResponseError` or `ComexioDataError` it is
+  unknown whether the installation began: ask `get_os_update_status()` before any second start.
+- `get_os_update_status()` returns `OsUpdateStatus(running, info)`: whether Comexio is installing, with its own
+  progress text (whitespace folded, at most 2000 characters, possibly empty). `running=False` does not prove success
+  (it also means not started or failed): only a changed version does, which `get_server_version()` reads (the
+  dashboard's "current version" text, as Comexio words it).
+- Comexio restarts at the end of the installation, so these two reads fail until it is back, with
+  `ComexioConnectionError`, `ComexioResponseError`, `ComexioDataError` or `ComexioAuthenticationError` (the restart
+  ends the session). After a confirmed start treat that as progress, not as an error: poll (the dashboard does every
+  2.5 s), log in again once Comexio answers and compare `get_server_version()` with the offered version.
+
+```python
+from aiocomexio import fetch_release_notes, is_newer_version
+
+offered = (await client.check_os_update()).release_version
+if is_newer_version(offered, installed_version):
+    notes = await fetch_release_notes(my_own_session, offered)
+    await client.start_os_update()
+```
+
+The calls are read from the dashboard scripts of Comexio OS 11.1.5 and not run against a live update. The download of
+the configuration the dashboard offers is not covered yet.
 
 ## Development
 
