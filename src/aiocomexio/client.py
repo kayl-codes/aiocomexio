@@ -2821,7 +2821,8 @@ def _rsa_block(public_key: rsa.RSAPublicKey, message: bytes) -> str:
     ComexioDataError if OpenSSL refuses the key, e.g. a modulus beyond 16384 bits.
     """
     try:
-        encrypted = public_key.encrypt(message, padding.PKCS1v15())
+        # Not ours to choose: Comexio's login form only accepts PKCS#1 v1.5 (S5542 is a false positive here).
+        encrypted = public_key.encrypt(message, padding.PKCS1v15())  # NOSONAR
     except ValueError as err:  # the message fits (the caller checks it): the key itself is refused
         raise ComexioDataError(f"Login key response carries an RSA key the crypto library refuses: {err}") from err
     return encrypted.hex().zfill(((public_key.key_size + 7) // 8) * 2)
