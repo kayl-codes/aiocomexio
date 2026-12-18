@@ -97,7 +97,7 @@ if not await new_client.is_logged_in():  # False: Comexio served the login form,
 ```
 
 How long Comexio keeps a session is not known to the library: try the cookie and log in again when it is refused.
-`is_logged_in()` is the cheap way to ask and the only check that does not depend on the UI language of Comexio. A
+`is_logged_in()` is the cheap way to ask, and it works in any UI language of Comexio. A
 read made with an ended session never returns an empty result: Comexio answers with its login form, and the read
 raises `ComexioAuthenticationError`. The reads that parse JSON or a scraped page (`get_live_states`,
 `get_io_live_states`, `get_raw_config`, `get_bus_workload`, `get_onewire_status`, `get_knx_dpt_catalog`) recognise
@@ -107,7 +107,8 @@ out a non-German UI asks `is_logged_in()` after such a `ComexioDataError`. Neith
 `login()` after a restore clears the jar as always.
 
 `restore_session_cookie` takes the session like `login()` does: it waits for a running login and for the requests in
-flight, and a request made meanwhile waits until the cookie is in the jar (the restore is `async` for that reason).
+flight (at most 60 s, as `login()` does), and a request made meanwhile waits until the cookie is in the jar (the
+restore is `async` for that reason).
 A value that is no `str` is a `TypeError`; an empty one, one longer than 128 characters or one with a character a
 cookie value cannot carry unquoted (whitespace, `"`, `,`, `;`, `=`, `/`, backslash, control and non-ASCII
 characters) is a `ValueError`, raised before anything changes. `session_cookie()` returns `None` for a cookie that

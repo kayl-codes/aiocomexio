@@ -839,8 +839,9 @@ class ComexioClient:
 
         Read it after login() has returned (while a login runs, the jar is being renewed); a caller that keeps it
         for a later start hands it to restore_session_cookie() of a new client. None as well for a cookie
-        restore_session_cookie() would refuse (a value outside its character set or length), so what this returns
-        can always be restored. Not a request: it only reads the cookie jar of the session.
+        restore_session_cookie() would refuse (a value outside its character set or length: logged as a WARNING
+        without the value, so a firmware that changes the session id does not pass unnoticed), so what this returns
+        can always be restored: None means "absent or not restorable". Not a request: it only reads the cookie jar.
 
         SECURITY: the value is a credential, the whole admin session. Keep it where credentials are kept and nowhere
         else: not in a log line, an error text, a diagnostics dump or a repr. The library itself never writes it
@@ -852,7 +853,7 @@ class ComexioClient:
         if morsel is None:
             return None
         if not _is_session_cookie_value(morsel.value):
-            _LOGGER.debug("The session cookie of %s has a form restore_session_cookie() would refuse", self._host)
+            _LOGGER.warning("The session cookie of %s has a form restore_session_cookie() would refuse", self._host)
             return None
         return morsel.value
 
@@ -862,17 +863,19 @@ class ComexioClient:
         value is what session_cookie() returned. Nothing is sent: whether Comexio still accepts the session shows with
         the first request (is_logged_in() asks cheaply; a read of an ended session raises
         ComexioAuthenticationError), and the caller then calls login(). Like login(), it takes the session alone: it
-        waits for a running login and for the requests in flight, and a request made meanwhile waits until the
-        cookie is in the jar, so a login in progress is never overwritten by the old cookie. It replaces the session
-        cookie of the jar (an earlier login's included); a later login() clears the jar as always. The cookie is set
-        for the host of this client only, like the one the login sets, and the client's clock cookie goes with it as
-        at a login.
+        waits for a running login and for the requests in flight (at most _LOGIN_WAIT_FOR_REQUESTS_SEC, then it goes
+        ahead as login() does), and a request made meanwhile waits until the cookie is in the jar, so the jar is never
+        changed under a login or a request. The later call wins: a restore that waited for a login replaces the cookie
+        that login set. It replaces the session cookie of the jar (an earlier login's included); a later login()
+        clears the jar as always. The cookie is set for the host of this client only, like the one the login sets, and
+        the client's clock cookie goes with it as at a login.
 
         A value that is no str is a TypeError; an empty one, one longer than 128 characters or one with a character a
         cookie value cannot carry unquoted (whitespace, quotes, ',', ';', '=', '/', backslash, control and non-ASCII
         characters) is a ValueError. Both are raised before anything changes, and the message never names the value. A
-        RuntimeError if the session's cookie jar does not keep the cookie, which is a session made without
-        session_kwargs(): its default jar drops the cookies of a bare IP address.
+        RuntimeError if the session's cookie jar does not keep the cookie (typically a session made without
+        session_kwargs(): its default jar drops the cookies of a bare IP address; a full jar does too). Then the jar
+        holds no session cookie: the one it had before is gone as well.
 
         SECURITY: the value is a credential, see session_cookie().
         """
@@ -881,12 +884,12 @@ class ComexioClient:
             jar = self._session.cookie_jar
             jar.clear(lambda morsel: morsel.key == _SESSION_COOKIE_NAME)
             jar.update_cookies({_SESSION_COOKIE_NAME: value}, URL(self._base_url))
-            jar.update_cookies({_CLIENT_TIME_COOKIE_NAME: str(int(time.time()))})
             if self.session_cookie() != value:
                 raise RuntimeError(
-                    "The cookie jar of the session did not keep the session cookie; "
-                    "create the session with aiocomexio.session_kwargs()"
+                    "The cookie jar of the session did not keep the session cookie "
+                    "(a session made without aiocomexio.session_kwargs() drops the cookies of an IP address)"
                 )
+            jar.update_cookies({_CLIENT_TIME_COOKIE_NAME: str(int(time.time()))})
         _LOGGER.debug("Restored a session cookie for %s", self._host)
 
     async def _rsa_login(self) -> None:

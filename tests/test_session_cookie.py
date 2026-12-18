@@ -99,6 +99,28 @@ async def test_session_cookie_is_none_for_a_value_that_could_not_be_restored(
     assert client.session_cookie() is None
 
 
+async def test_session_cookie_is_none_for_a_value_over_the_cap_and_the_cap_itself_is_exported(
+    client: ComexioClient, session: aiohttp.ClientSession
+) -> None:
+    session.cookie_jar.update_cookies({SESSION_COOKIE: "x" * 128}, URL(f"http://{client.host}/"))
+    assert client.session_cookie() == "x" * 128
+
+    session.cookie_jar.update_cookies({SESSION_COOKIE: "x" * 129}, URL(f"http://{client.host}/"))
+    assert client.session_cookie() is None
+
+
+async def test_the_debug_line_about_an_unrestorable_cookie_does_not_name_it(
+    client: ComexioClient, session: aiohttp.ClientSession, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(_LOG_LEVEL)
+    session.cookie_jar.update_cookies({SESSION_COOKIE: f"{_SECRET_MARK}/x"}, URL(f"http://{client.host}/"))
+
+    assert client.session_cookie() is None
+
+    assert "would refuse" in caplog.text  # the line was written
+    assert _SECRET_MARK not in caplog.text
+
+
 # --- restore_session_cookie -------------------------------------------------------------------------------------
 
 
@@ -190,6 +212,28 @@ async def test_a_jar_that_drops_the_cookie_is_reported(comexio: FakeComexio) -> 
         with pytest.raises(RuntimeError, match=r"session_kwargs\(\)") as err:
             await client.restore_session_cookie(SESSION_VALUE)
         assert SESSION_VALUE not in str(err.value)
+        assert client.session_cookie() is None
+        # The gate is free again: a second restore gets to the same answer instead of waiting for a lock.
+        second_restore = asyncio.wait_for(client.restore_session_cookie(SESSION_VALUE), 5)
+        with pytest.raises(RuntimeError):
+            await second_restore
+
+
+@pytest.mark.parametrize(
+    ("host", "fingerprint"),
+    [("127.0.0.1:8080", None), ("[::1]:8443", None), ("comexio.invalid", None), ("127.0.0.1:8443", "aa" * 32)],
+    ids=["ipv4", "ipv6", "name", "pinned-https"],
+)
+async def test_the_round_trip_works_for_every_kind_of_host(
+    second_session: aiohttp.ClientSession, host: str, fingerprint: str | None
+) -> None:
+    client = ComexioClient(host, USERNAME, PASSWORD, session=second_session, fingerprint=fingerprint)
+
+    await client.restore_session_cookie(SESSION_VALUE)
+
+    assert client.session_cookie() == SESSION_VALUE
+    other = second_session.cookie_jar.filter_cookies(URL("http://192.0.2.1/admin/"))
+    assert SESSION_COOKIE not in other
 
 
 # --- invalid values ---------------------------------------------------------------------------------------------
@@ -340,6 +384,54 @@ async def test_a_restore_waits_for_a_running_login_and_comes_after_it(
     assert client.session_cookie() == _STALE_VALUE  # the restore ran last and the login's cookie did not undo it
 
 
+async def test_a_request_made_while_a_restore_waits_goes_out_with_the_restored_cookie(
+    client: ComexioClient, comexio: FakeComexio
+) -> None:
+    seen = _session_only(comexio, "POST", BUS_WORKLOAD_PATH, {"workload": 12})
+    held_login = _Held(comexio.routes[("POST", "/board/home/login/")])
+    comexio.serve("POST", "/board/home/login/", held_login)
+    login = asyncio.create_task(client.login())
+    await asyncio.wait_for(held_login.arrived.wait(), 5)
+    restore = asyncio.create_task(client.restore_session_cookie(_STALE_VALUE))
+    await _settle()
+
+    check = asyncio.create_task(client.is_logged_in())  # started behind the login and the restore
+    await _settle()
+    assert seen == []  # not sent yet
+
+    held_login.release.set()
+    await asyncio.wait_for(asyncio.gather(login, restore), 5)
+    assert await asyncio.wait_for(check, 5) is False  # Comexio does not know the restored value
+
+    (cookie_header,) = seen
+    assert f"{SESSION_COOKIE}={_STALE_VALUE}" in cookie_header
+
+
+async def test_two_restores_in_a_row_leave_the_later_value_as_the_only_cookie(
+    second_client: ComexioClient, second_session: aiohttp.ClientSession
+) -> None:
+    await asyncio.wait_for(
+        asyncio.gather(
+            second_client.restore_session_cookie(_STALE_VALUE), second_client.restore_session_cookie(SESSION_VALUE)
+        ),
+        5,
+    )
+
+    values = [morsel.value for morsel in second_session.cookie_jar if morsel.key == SESSION_COOKIE]
+    assert values == [SESSION_VALUE]
+
+
+async def test_a_login_after_a_restore_replaces_the_restored_cookie(
+    second_client: ComexioClient, comexio: FakeComexio
+) -> None:
+    await asyncio.wait_for(
+        asyncio.gather(second_client.restore_session_cookie(_STALE_VALUE), second_client.login()), 10
+    )
+
+    assert second_client.session_cookie() == SESSION_VALUE  # the restore came first, the login cleared its cookie
+    assert len(comexio.logins) == 1
+
+
 async def test_a_restore_waits_for_the_requests_in_flight(logged_in: ComexioClient, comexio: FakeComexio) -> None:
     held_check = _Held(lambda _request: _answer(json_response({"workload": 12})))
     comexio.serve("POST", BUS_WORKLOAD_PATH, held_check)
@@ -420,6 +512,8 @@ async def test_a_read_with_a_cookie_comexio_no_longer_knows_raises_authenticatio
         await read(second_client)
 
     assert _STALE_VALUE not in str(err.value)
+    assert _STALE_VALUE not in repr(err.value)
+    assert _STALE_VALUE not in "".join(traceback.format_exception(err.value))
 
 
 async def test_get_raw_config_with_a_cookie_comexio_no_longer_knows_raises_authentication_error(
