@@ -30,6 +30,7 @@ from aiocomexio import (
     IoAddress,
     LiveStates,
     OsUpdate,
+    OsUpdateStatus,
     SystemInfo,
     TimeServerSettings,
     session_kwargs,
@@ -2172,6 +2173,167 @@ async def test_check_os_update_login_form_raises(logged_in: ComexioClient, comex
 
     with pytest.raises(ComexioAuthenticationError):
         await logged_in.check_os_update()
+
+
+_OS_UPDATE_START_PATH = "/admin/admin_dashboard/init_auto_update/"
+_OS_UPDATE_STATUS_PATH = "/admin/admin_dashboard/get_auto_update_status/"
+_SERVER_VERSION_PATH = "/admin/admin_dashboard/serverversion/"
+
+
+@pytest.mark.parametrize(("connected", "expected"), [(False, "false"), (True, "true")])
+async def test_start_os_update(logged_in: ComexioClient, comexio: FakeComexio, connected: bool, expected: str) -> None:
+    comexio.serve_json("POST", _OS_UPDATE_START_PATH, {"ok": True})
+
+    await logged_in.start_os_update(connected=connected)
+
+    (request,) = comexio.received_at("POST", _OS_UPDATE_START_PATH)
+    assert request.form == {"beta": "standard", "connected": expected}
+    assert request.xhr
+    assert urlsplit(request.referer or "").path == _SYSTEM_DASHBOARD_PATH
+
+
+async def test_start_os_update_leaves_the_extensions_alone_by_default(
+    logged_in: ComexioClient, comexio: FakeComexio
+) -> None:
+    comexio.serve_json("POST", _OS_UPDATE_START_PATH, {"ok": True})
+
+    await logged_in.start_os_update()
+
+    (request,) = comexio.received_at("POST", _OS_UPDATE_START_PATH)
+    assert request.form["connected"] == "false"
+
+
+async def test_start_os_update_refused_raises(logged_in: ComexioClient, comexio: FakeComexio) -> None:
+    comexio.serve_json("POST", _OS_UPDATE_START_PATH, {"ok": False})
+
+    with pytest.raises(ComexioRequestRejectedError):
+        await logged_in.start_os_update()
+
+
+@pytest.mark.parametrize("payload", [{}, {"ok": "true"}, {"ok": 0}, {"ok": 1}, {"ok": None}, ["ok"], None])
+async def test_start_os_update_unclear_answer_raises(
+    logged_in: ComexioClient, comexio: FakeComexio, payload: Any
+) -> None:
+    comexio.serve_json("POST", _OS_UPDATE_START_PATH, payload)
+
+    with pytest.raises(ComexioDataError):
+        await logged_in.start_os_update()
+
+
+async def test_start_os_update_non_json_answer_raises(logged_in: ComexioClient, comexio: FakeComexio) -> None:
+    comexio.serve_text("POST", _OS_UPDATE_START_PATH, "kein JSON")
+
+    with pytest.raises(ComexioDataError) as err:
+        await logged_in.start_os_update()
+    assert str(err.value) == "OS update start answer is not JSON: 'kein JSON'"
+
+
+async def test_start_os_update_login_form_raises(logged_in: ComexioClient, comexio: FakeComexio) -> None:
+    comexio.serve_text("POST", _OS_UPDATE_START_PATH, LOGIN_PAGE)
+
+    with pytest.raises(ComexioAuthenticationError):
+        await logged_in.start_os_update()
+
+
+async def test_start_os_update_is_never_sent_twice_after_a_dropped_connection(
+    logged_in: ComexioClient, comexio: FakeComexio
+) -> None:
+    # A start Comexio took but did not answer must not be repeated: Comexio would start the installation twice.
+    async def drop(request: web.Request) -> web.StreamResponse:
+        assert request.transport is not None
+        request.transport.close()
+        return web.Response()
+
+    comexio.serve("POST", _OS_UPDATE_START_PATH, drop)
+
+    with pytest.raises(ComexioConnectionError):
+        await logged_in.start_os_update()
+    assert len(comexio.received_at("POST", _OS_UPDATE_START_PATH)) == 1
+
+
+async def test_get_os_update_status(logged_in: ComexioClient, comexio: FakeComexio) -> None:
+    comexio.serve_json("POST", _OS_UPDATE_STATUS_PATH, {"running": True, "info": "Download\nInstall"})
+
+    assert await logged_in.get_os_update_status() == OsUpdateStatus(running=True, info="Download Install")
+
+    (request,) = comexio.received_at("POST", _OS_UPDATE_STATUS_PATH)
+    assert set(request.form) == {"rnd"}
+    assert request.form["rnd"].isdigit()
+    assert request.xhr
+    assert urlsplit(request.referer or "").path == _SYSTEM_DASHBOARD_PATH
+
+
+@pytest.mark.parametrize("payload", [{"info": "x"}, {"running": "yes"}, {"running": 1}, [], None])
+async def test_get_os_update_status_without_a_running_flag_raises(
+    logged_in: ComexioClient, comexio: FakeComexio, payload: Any
+) -> None:
+    comexio.serve_json("POST", _OS_UPDATE_STATUS_PATH, payload)
+
+    with pytest.raises(ComexioDataError):
+        await logged_in.get_os_update_status()
+
+
+async def test_get_os_update_status_non_json_answer_raises(logged_in: ComexioClient, comexio: FakeComexio) -> None:
+    comexio.serve_text("POST", _OS_UPDATE_STATUS_PATH, "kein JSON")
+
+    with pytest.raises(ComexioDataError) as err:
+        await logged_in.get_os_update_status()
+    assert str(err.value) == "OS update status is not JSON: 'kein JSON'"
+
+
+async def test_get_os_update_status_login_form_raises(logged_in: ComexioClient, comexio: FakeComexio) -> None:
+    comexio.serve_text("POST", _OS_UPDATE_STATUS_PATH, LOGIN_PAGE)
+
+    with pytest.raises(ComexioAuthenticationError):
+        await logged_in.get_os_update_status()
+
+
+async def test_get_os_update_status_dropped_connection_raises(logged_in: ComexioClient, comexio: FakeComexio) -> None:
+    # Comexio restarting mid-update must not read as "running: False".
+    async def drop(request: web.Request) -> web.StreamResponse:
+        assert request.transport is not None
+        request.transport.close()
+        return web.Response()
+
+    comexio.serve("POST", _OS_UPDATE_STATUS_PATH, drop)
+
+    with pytest.raises(ComexioConnectionError):
+        await logged_in.get_os_update_status()
+
+
+async def test_get_server_version(logged_in: ComexioClient, comexio: FakeComexio) -> None:
+    comexio.serve_json("GET", _SERVER_VERSION_PATH, {"version": " 11.1.6 "})
+
+    assert await logged_in.get_server_version() == "11.1.6"
+
+    (request,) = comexio.received_at("GET", _SERVER_VERSION_PATH)
+    assert request.xhr
+    assert urlsplit(request.referer or "").path == _SYSTEM_DASHBOARD_PATH
+
+
+@pytest.mark.parametrize("payload", [{}, {"version": ""}, {"version": "  "}, {"version": 11}, ["11.1.6"], None])
+async def test_get_server_version_without_a_version_raises(
+    logged_in: ComexioClient, comexio: FakeComexio, payload: Any
+) -> None:
+    comexio.serve_json("GET", _SERVER_VERSION_PATH, payload)
+
+    with pytest.raises(ComexioDataError):
+        await logged_in.get_server_version()
+
+
+async def test_get_server_version_non_json_answer_raises(logged_in: ComexioClient, comexio: FakeComexio) -> None:
+    comexio.serve_text("GET", _SERVER_VERSION_PATH, "kein JSON")
+
+    with pytest.raises(ComexioDataError) as err:
+        await logged_in.get_server_version()
+    assert str(err.value) == "Server version answer is not JSON: 'kein JSON'"
+
+
+async def test_get_server_version_login_form_raises(logged_in: ComexioClient, comexio: FakeComexio) -> None:
+    comexio.serve_text("GET", _SERVER_VERSION_PATH, LOGIN_PAGE)
+
+    with pytest.raises(ComexioAuthenticationError):
+        await logged_in.get_server_version()
 
 
 async def test_is_logged_in(logged_in: ComexioClient, comexio: FakeComexio) -> None:

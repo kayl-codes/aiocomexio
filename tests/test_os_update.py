@@ -11,13 +11,24 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestServer
 
-from aiocomexio import ComexioConnectionError, ComexioDataError, OsUpdate, is_newer_version, parse_release_notes
+from aiocomexio import (
+    ComexioConnectionError,
+    ComexioDataError,
+    ComexioRequestRejectedError,
+    OsUpdate,
+    OsUpdateStatus,
+    is_newer_version,
+    parse_release_notes,
+)
 from aiocomexio import os_update as os_update_module
 from aiocomexio.os_update import (
+    MAX_OS_UPDATE_INFO_CHARS,
     MAX_RELEASE_NOTE_CHARS,
     MAX_RELEASE_NOTE_ITEMS,
     fetch_release_notes,
     parse_os_update,
+    parse_os_update_started,
+    parse_os_update_status,
     version_tuple,
 )
 from tests.common import load_fixture
@@ -478,3 +489,55 @@ async def test_fetch_release_notes_times_out(monkeypatch: pytest.MonkeyPatch, no
     with pytest.raises(ComexioConnectionError) as err:
         await _fetch(monkeypatch, url)
     assert str(err.value) == "Release notes page not reachable: TimeoutError"
+
+
+def test_parse_os_update_started_accepts_ok() -> None:
+    parse_os_update_started({"ok": True})  # must not raise
+
+
+def test_parse_os_update_started_refuses_ok_false() -> None:
+    with pytest.raises(ComexioRequestRejectedError):
+        parse_os_update_started({"ok": False})
+
+
+@pytest.mark.parametrize("payload", [{}, {"ok": 0}, {"ok": 1}, {"ok": "true"}, {"ok": "false"}, {"ok": None}, [], None])
+def test_parse_os_update_started_without_a_clear_answer_raises_a_data_error(payload: Any) -> None:
+    with pytest.raises(ComexioDataError):
+        parse_os_update_started(payload)
+
+
+def test_parse_os_update_status_reads_the_flag_and_the_text() -> None:
+    assert parse_os_update_status({"running": True, "info": "Download\n  Install\n"}) == OsUpdateStatus(
+        running=True, info="Download Install"
+    )
+    assert parse_os_update_status({"running": False, "info": ""}) == OsUpdateStatus(running=False, info="")
+
+
+@pytest.mark.parametrize("info", [None, 5, ["x"]])
+def test_parse_os_update_status_without_a_text_has_an_empty_one(info: Any) -> None:
+    assert parse_os_update_status({"running": True, "info": info}) == OsUpdateStatus(running=True, info="")
+    assert parse_os_update_status({"running": True}) == OsUpdateStatus(running=True, info="")
+
+
+def test_parse_os_update_status_shortens_a_long_text() -> None:
+    status = parse_os_update_status({"running": True, "info": "x" * (MAX_OS_UPDATE_INFO_CHARS + 50)})
+
+    assert len(status.info) == MAX_OS_UPDATE_INFO_CHARS
+    assert status.info.endswith("...")
+
+
+@pytest.mark.parametrize(
+    ("info", "expected"),
+    [
+        ("x" * MAX_OS_UPDATE_INFO_CHARS, "x" * MAX_OS_UPDATE_INFO_CHARS),  # exactly at the limit: not shortened
+        ("a" + " " * MAX_OS_UPDATE_INFO_CHARS + "b", "a b"),  # whitespace is folded before the text is measured
+    ],
+)
+def test_parse_os_update_status_measures_the_folded_text(info: str, expected: str) -> None:
+    assert parse_os_update_status({"running": True, "info": info}).info == expected
+
+
+@pytest.mark.parametrize("payload", [{"info": "x"}, {"running": "yes"}, {"running": 1}, {"running": None}, [], None])
+def test_parse_os_update_status_without_a_running_flag_raises(payload: Any) -> None:
+    with pytest.raises(ComexioDataError):
+        parse_os_update_status(payload)
