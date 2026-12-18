@@ -20,10 +20,11 @@ import secrets
 import sys
 import time
 import traceback
+import zlib
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping, Sequence
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from html import unescape
 from html.parser import HTMLParser
@@ -146,6 +147,17 @@ _DOORSTATION_PICTURE_LIST_PATH = "/board/doorstation/getPictureList"
 _PICTURE_TIMEOUT_SEC = 10.0
 _MAX_PICTURE_BYTES = 4 * 1024 * 1024
 _JPEG_SOI = b"\xff\xd8"  # the first two bytes of every JPEG file
+# The configuration download of the system dashboard: a POST of the dashboard's own form (the date it fills in, the
+# button's name), answered with the configuration as a file. The file is gzip data (Comexio OS 11.1.5, ~850 KB), so it
+# must start with the gzip magic; the cap leaves room for a larger installation, the timeout for a slow creation.
+_CONFIGURATION_DOWNLOAD_PATH = "/admin/admin_dashboard/download"
+_CONFIGURATION_TIMEOUT_SEC = 60.0
+_MAX_CONFIGURATION_BYTES = 16 * 1024 * 1024
+_GZIP_MAGIC = b"\x1f\x8b"
+# The file is unpacked once to see that it is one complete gzip stream (the output is thrown away, never kept): the
+# step sizes bound the memory, the limit bounds the work a crafted file could cause.
+_CONFIGURATION_UNPACK_STEP = 64 * 1024
+_MAX_CONFIGURATION_UNPACKED_BYTES = 64 * 1024 * 1024
 # Every request asks for its answer unencoded and does not let aiohttp decompress it (_unencoded): decompressed
 # chunks would be allocated before a byte cap could apply, so a compressed answer could exhaust memory. A cap thus
 # counts bytes of the page itself, and a compressed answer is refused (_content_encoding).
@@ -1319,6 +1331,56 @@ class ComexioClient:
         except (aiohttp.ClientError, TimeoutError) as err:
             if deadline.expired():
                 _raise_from_stripped(ComexioConnectionError(f"{what}: not read within {_PICTURE_TIMEOUT_SEC} s"), err)
+            _raise_from_stripped(self._transport_error(what, err), err)
+
+    async def download_configuration(self, *, day: date | None = None) -> bytes:
+        """The Comexio configuration as the system dashboard's "download configuration" file (a gzip file, .cfg).
+
+        Sends the dashboard's own form: the date (day, default today; the dashboard fills in the date of the browser)
+        and the button `download_configuration`. Needs the admin session. The bytes are returned unchanged and not
+        unpacked or interpreted: they are what the dashboard offers for the restore. A configuration holds the
+        installation's passwords, so the caller keeps it like a secret and neither it nor any part of it reaches
+        a log or an error message. Nothing is repeated: a download that failed is the caller's to decide on.
+
+        A read that takes longer than _CONFIGURATION_TIMEOUT_SEC seconds raises ComexioConnectionError, an error status
+        ComexioResponseError, the login form ComexioAuthenticationError. An answer larger than
+        _MAX_CONFIGURATION_BYTES, a compressed one (Content-Encoding), an answer shorter than its Content-Length and
+        anything that is not exactly one complete gzip file (an error page, a cut or damaged file, bytes after the
+        end, the answer of a beta version, which Comexio does not let download its configuration) raise
+        ComexioDataError. An expired session shows up as ComexioAuthenticationError only when Comexio answers 200 with
+        the login form; an error status is a ComexioResponseError whatever it carries. The request holds the client's
+        request gate for the whole read (about 7 s, at most _CONFIGURATION_TIMEOUT_SEC), and a shorter timeout of the
+        session itself ends it first. The format is read from the dashboard page of Comexio OS 11.1.5.
+        """
+        # A datetime is a date too, but its isoformat() carries the time, which the dashboard's form does not take.
+        chosen = day or date.today()
+        form = {
+            "date": date(chosen.year, chosen.month, chosen.day).isoformat(),
+            "download_configuration": "Erstellen",
+        }
+        what = "Configuration download"
+        deadline = asyncio.timeout(_CONFIGURATION_TIMEOUT_SEC)
+        try:
+            async with (
+                deadline,
+                self._response(
+                    "POST",
+                    _CONFIGURATION_DOWNLOAD_PATH,
+                    what=what,
+                    deadline=deadline,
+                    data=form,
+                    headers={"Referer": f"{self._base_url}{_SYSTEM_DASHBOARD_PATH}"},
+                ) as resp,
+            ):
+                if resp.status != HTTPStatus.OK:
+                    # No page in the error: the answer of a configuration endpoint may hold what it must not show.
+                    raise _status_error(what, resp.status, None)
+                return await _read_configuration(resp, what)
+        except (aiohttp.ClientError, TimeoutError) as err:
+            if deadline.expired():
+                _raise_from_stripped(
+                    ComexioConnectionError(f"{what}: not read within {_CONFIGURATION_TIMEOUT_SEC} s"), err
+                )
             _raise_from_stripped(self._transport_error(what, err), err)
 
     async def get_onewire_sensors(self) -> dict[str, OneWireSensor]:
@@ -4090,6 +4152,92 @@ def _picture_from(body: bytearray, resp: aiohttp.ClientResponse, what: str) -> b
         f"{what}: the answer ({_excerpt(resp.content_type)}, {len(body)} bytes, starting {body[:2].hex() or 'empty'}) "
         "is no complete JPEG from its first byte"
     )
+
+
+async def _read_configuration(resp: aiohttp.ClientResponse, what: str) -> bytes:
+    """The body of a configuration download, which must be one complete gzip file; see download_configuration.
+
+    Reads at most one byte more than _MAX_CONFIGURATION_BYTES, so an answer of any size costs at most the cap in
+    memory, and refuses a longer one instead of cutting it: a cut configuration would restore as a broken one. A
+    compressed answer (see _unencoded) is refused before it is read, since the file is gzip data itself and a
+    transfer coding would hide which of the two it is. An answer that does not start with the gzip magic is looked at
+    for the login form (an expired session). No part of the body goes into an error: it holds the passwords.
+    """
+    if encoding := _content_encoding(resp):
+        raise ComexioDataError(f"{what}: the answer came {_excerpt(encoding)}-encoded, not unencoded")
+    announced = resp.content_length
+    if announced is not None and announced > _MAX_CONFIGURATION_BYTES:
+        raise ComexioDataError(f"{what}: the configuration is larger than {_MAX_CONFIGURATION_BYTES} bytes")
+    body = bytearray()
+    chunk = b""
+    try:
+        while (left := _MAX_CONFIGURATION_BYTES + 1 - len(body)) > 0 and (chunk := await resp.content.read(left)):
+            body += chunk
+        # A body that ends before its Content-Length is a cut answer even where the stream closed without an error.
+        if announced is not None and len(body) != announced:
+            raise ComexioDataError(f"{what}: {len(body)} of {announced} announced bytes arrived")
+        return _configuration_from(body, resp, what)
+    finally:
+        # The buffer is a local of this frame: an exception that outlives the call (stored by a caller, its traceback
+        # and chained cause) would keep up to the cap of configuration alive. The returned bytes are a copy.
+        body.clear()
+        chunk = b""
+
+
+def _configuration_from(body: bytearray, resp: aiohttp.ClientResponse, what: str) -> bytes:
+    """The gzip file in a configuration answer's body, or the error that says why it is none."""
+    if len(body) > _MAX_CONFIGURATION_BYTES:
+        raise ComexioDataError(f"{what}: the configuration is larger than {_MAX_CONFIGURATION_BYTES} bytes")
+    if body.startswith(_GZIP_MAGIC):
+        _require_complete_gzip(body, what)
+        return bytes(body)
+    if _LOGIN_FORM_SUBMIT_MARKER.encode() in body:
+        raise ComexioAuthenticationError(f"Comexio served the login form, the session is not logged in ({what})")
+    raise ComexioDataError(f"{what}: the answer ({_excerpt(resp.content_type)}, {len(body)} bytes) is no gzip file")
+
+
+def _require_complete_gzip(body: bytearray, what: str) -> None:
+    """ComexioDataError unless body is exactly one complete, intact gzip stream; nothing of it goes into the error.
+
+    The magic bytes alone would let a file pass that was cut short or damaged, and a backup must be whole. The
+    unpacked data is thrown away step by step (_CONFIGURATION_UNPACK_STEP), and more than
+    _MAX_CONFIGURATION_UNPACKED_BYTES of it is refused. The checksum at the end of the stream is verified by zlib.
+    Only the integrity of the gzip stream is checked: what the unpacked data is (the format of a .cfg is not known)
+    is not, so another gzip file would pass.
+    """
+    unpacker = zlib.decompressobj(wbits=zlib.MAX_WBITS | 16)
+    try:
+        trailing = _unpack_discarding(unpacker, body, what)
+    except zlib.error:
+        # zlib's message would be harmless, but nothing that came out of the file goes into an error.
+        raise ComexioDataError(f"{what}: the gzip file is damaged") from None
+    if not unpacker.eof:
+        raise ComexioDataError(f"{what}: the gzip file is incomplete")
+    if trailing:
+        raise ComexioDataError(f"{what}: the gzip file is followed by other data")
+
+
+def _unpack_discarding(unpacker: "zlib._Decompress", body: bytearray, what: str) -> bool:  # noqa: UP037
+    """Feed body to unpacker in steps and drop what comes out; True when bytes follow the end of the stream."""
+    unpacked = 0
+    for start in range(0, len(body), _CONFIGURATION_UNPACK_STEP):
+        data: bytes | bytearray = body[start : start + _CONFIGURATION_UNPACK_STEP]
+        while data and not unpacker.eof:
+            unpacked = _counted_unpacked(unpacked + len(unpacker.decompress(data, _CONFIGURATION_UNPACK_STEP)), what)
+            data = unpacker.unconsumed_tail
+        if unpacker.eof:
+            return bool(unpacker.unused_data) or start + _CONFIGURATION_UNPACK_STEP < len(body)
+    # All input is in; output that the last step's limit held back comes out of zlib's own buffer without more input.
+    while not unpacker.eof and (produced := len(unpacker.decompress(b"", _CONFIGURATION_UNPACK_STEP))):
+        unpacked = _counted_unpacked(unpacked + produced, what)
+    return False
+
+
+def _counted_unpacked(unpacked: int, what: str) -> int:
+    """unpacked, or ComexioDataError once more came out of the file than a configuration may unpack to."""
+    if unpacked > _MAX_CONFIGURATION_UNPACKED_BYTES:
+        raise ComexioDataError(f"{what}: the unpacked configuration is larger than the allowed size")
+    return unpacked
 
 
 class _CommandTextParser(_FormParser):
