@@ -14,7 +14,7 @@ provide the communication layer of the
 > function plan editing — plans, elements, wires, block instance settings, scene blocks and
 > Quantum modules with their configs, run / stop, 1-Wire sensors, Doorstation detection with a
 > camera snapshot, the settings of an extension (its IP address), the Comexio OS update (check for a new version,
-> its release notes, install it and follow the progress)
+> its release notes, install it and follow the progress), the configuration download
 > (`ComexioClient`, `aiocomexio.os_update`), admin page scraping (`aiocomexio.scrape`), config parsing
 > (`aiocomexio.config`, including Quickbus devices such as Multitouch panels and their IOs), KNX
 > DPT tables (`aiocomexio.knx`), Web-IO command builders (`aiocomexio.webio`, with separate
@@ -358,8 +358,23 @@ if is_newer_version(offered, installed_version):
     await client.start_os_update()
 ```
 
-The calls are read from the dashboard scripts of Comexio OS 11.1.5 and not run against a live update. The download of
-the configuration the dashboard offers is not covered yet.
+The calls are read from the dashboard scripts of Comexio OS 11.1.5 and not run against a live update.
+
+### Configuration download
+
+`download_configuration(day=None)` returns the configuration the dashboard offers as "download configuration" (a
+`.cfg` file, ~850 KB, which is gzip data) as bytes, unchanged: save it as it is. It sends the dashboard's own form
+(today's date, or `day`), needs the admin session and takes about 7 s. **The file holds the installation's
+passwords**: keep it like a secret and never log it. Nothing is repeated after a failure. A read over 60 s raises
+`ComexioConnectionError`, an error status `ComexioResponseError`, the login form `ComexioAuthenticationError`. A file
+over 16 MiB, a compressed answer and anything that is not exactly one complete, intact gzip file (an error page, a
+cut or damaged file, bytes after the end) raise `ComexioDataError`, which is also what a beta version of Comexio OS
+ends in (it does not let its configuration be downloaded). The anonymised variant of the dashboard is for error analysis, not a backup, and is not covered.
+
+```python
+configuration = await client.download_configuration()
+Path("Konfiguration.cfg").write_bytes(configuration)
+```
 
 ## Development
 

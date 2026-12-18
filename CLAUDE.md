@@ -78,8 +78,19 @@ Beta. The move out of the integration, in order:
      (`_request_text` does not retry): a start Comexio took but did not answer must not become two. Comexio restarts
      at the end of the installation, so the status read fails until it is back (`ComexioConnectionError`,
      `ComexioResponseError`, `ComexioDataError`, or `ComexioAuthenticationError` for a login form): the caller treats
-     that as progress, not as an error. The
-     configuration download of the dashboard (`download_configuration`) is not covered yet.
+     that as progress, not as an error.
+   - Done: the configuration download (`download_configuration(day=None)` → bytes): `POST
+     /admin/admin_dashboard/download` with the dashboard form's fields `date` (ISO, the browser's today) and
+     `download_configuration=Erstellen`, Referer the system dashboard, no redirect. Live (OS 11.1.5, 18.12.2026):
+     status 200, `Content-Type: application/cfg`, `Content-Disposition: attachment; filename="Konfiguration_<server>_<date>.cfg"`,
+     ~852 KB of gzip data (magic `1f 8b`), 7.3 s. The file is returned unchanged; it is unpacked once and thrown away in
+     steps (zlib, 64 MiB limit) only to check that it is one complete gzip stream with a good checksum (live: yes).
+     An answer without the gzip magic is the login form (`ComexioAuthenticationError`) or `ComexioDataError`,
+     which names the content type and size only, never the body (it holds the passwords); a cut, damaged or
+     followed-by-bytes gzip is `ComexioDataError` too. The error page of a bad
+     status is left out of the error too. Cap 16 MiB, timeout 60 s, never repeated. The "anonymised" variant
+     (`/admin/admin_dashboard/cleanedconfig`) is no backup and not covered; a beta version cannot download its
+     configuration (Comexio's own message `info_configuration_download_beta_forbidden`); the beta answer is unseen.
    - Done: TLS settings of a Web-IO device (`get_webio_device_tls` → `WebioTlsSettings`: certificate check and key
      pin, read from the device form on `/admin/web_io/home`); `update_webio_device_address(..., keep_tls=True)`
      saves them unchanged instead of resetting them (default `False` keeps the old reset).
