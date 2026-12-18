@@ -83,6 +83,16 @@ Beta. The move out of the integration, in order:
    - Done: TLS settings of a Web-IO device (`get_webio_device_tls` → `WebioTlsSettings`: certificate check and key
      pin, read from the device form on `/admin/web_io/home`); `update_webio_device_address(..., keep_tls=True)`
      saves them unchanged instead of resetting them (default `False` keeps the old reset).
+   - Done: reusing a login (`session_cookie()` / `await restore_session_cookie(value)`): the value of the
+     `comexio_session_id` cookie (a session cookie, 32 characters, Path=/) out of the jar and back into the jar of a
+     new client, so a restart skips the 4 to 5 requests of `login()` (measured 4.7 s). The restore sends nothing; whether
+     Comexio still accepts the session shows with the first request (`is_logged_in()`, or `ComexioAuthenticationError`
+     of a read). It is `async` because it takes the login gate like `login()`: a restore must not run into a login
+     (which clears the jar) or past a request in flight. The cookie is set for the client's host only and with the
+     clock cookie `comexio-client-time` as the login sets it (not measured whether Comexio needs it). The value is
+     checked strictly (`str`, 1 to 128 characters of the set `http.cookies` writes unquoted); a refusal never names it.
+     **The value is a credential: it must reach no log line, error text, repr or traceback** (tested with a synthetic
+     value, `tests/test_session_cookie.py`). How long Comexio keeps a session is not measured.
    - A successful admin answer is read through a byte cap (`_RESPONSE_MAX_BYTES`, 16 MiB); an error
      page has its own 64 KiB cap and the Doorstation snapshot its own 4 MiB cap. The credentials POST
      of `login()` is sent without reading its answer (`_request_unread`). Every request sends

@@ -32,13 +32,14 @@ from io import StringIO
 from itertools import repeat
 from operator import attrgetter, is_
 from types import FrameType, MappingProxyType
-from typing import TYPE_CHECKING, Any, NamedTuple, NoReturn, Self, TypeIs
+from typing import Any, NamedTuple, NoReturn, Self, TypeIs
 from urllib.parse import parse_qsl, quote, urlencode, urljoin, urlsplit
 
 import aiohttp
 from aiohttp.client_reqrep import ConnectionKey
 from aiohttp.http_exceptions import HttpProcessingError
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
+from yarl import URL  # aiohttp's own URL type: a cookie jar takes the URL a cookie belongs to
 
 from .api_settings import (
     ACTIVE_RADIO,
@@ -104,9 +105,6 @@ from .scrape import (
 from .session import CONNECTION_KEY, is_local_address
 from .tls import _HTTPS_DEFAULT_PORT, format_fingerprint, https_address, normalize_fingerprint
 from .webio import CONTENT_TYPE_JSON, WEBIO_PROTOCOL_HTTP
-
-if TYPE_CHECKING:
-    from yarl import URL  # aiohttp's URL type; only named in annotations, so no dependency of its own
 
 __all__ = [
     "ComexioClient",
@@ -235,6 +233,16 @@ _LOGIN_WAIT_FOR_REQUESTS_SEC = 60.0
 _LOGIN_TIMEOUT_SEC = 300.0
 # PKCS#1 v1.5 padding takes 11 bytes of every RSA block.
 _PKCS1_PADDING_BYTES = 11
+# The cookie that holds the admin session (a session cookie: no Expires, Path=/), and the one beside it that login()
+# sets in the fresh jar: the browser's clock.
+_SESSION_COOKIE_NAME = "comexio_session_id"
+_CLIENT_TIME_COOKIE_NAME = "comexio-client-time"
+# What a session cookie value may look like, for session_cookie() and restore_session_cookie(): only the characters
+# http.cookies writes without quoting, so what goes into the jar comes out unchanged. That leaves out whitespace,
+# '"', ',', ';', '=', '\\', '/', control and non-ASCII characters. A measured session id has 32 characters; the cap
+# leaves room and still keeps a runaway value out of the jar and out of whatever store a caller keeps it in.
+_SESSION_COOKIE_VALUE_RE = re.compile(r"[A-Za-z0-9!#$%&'*+.^_`|~:-]+")
+_SESSION_COOKIE_MAX_LENGTH = 128
 
 # dashboard/refresh request/response key prefix for KNX objects ($FubModules type "11"). KNX
 # objects and markers share one plain numeric id space, so the prefix is what splits the
@@ -826,6 +834,61 @@ class ComexioClient:
                     f"Login to {self._host} took longer than {_LOGIN_TIMEOUT_SEC:g} s"
                 ) from err
 
+    def session_cookie(self) -> str | None:
+        """The value of the admin session cookie the client would send now, None when it holds none.
+
+        Read it after login() has returned (while a login runs, the jar is being renewed); a caller that keeps it
+        for a later start hands it to restore_session_cookie() of a new client. None as well for a cookie
+        restore_session_cookie() would refuse (a value outside its character set or length), so what this returns
+        can always be restored. Not a request: it only reads the cookie jar of the session.
+
+        SECURITY: the value is a credential, the whole admin session. Keep it where credentials are kept and nowhere
+        else: not in a log line, an error text, a diagnostics dump or a repr. The library itself never writes it
+        anywhere.
+        """
+        morsel = self._session.cookie_jar.filter_cookies(URL(f"{self._base_url}{_ADMIN_PATH}")).get(
+            _SESSION_COOKIE_NAME
+        )
+        if morsel is None:
+            return None
+        if not _is_session_cookie_value(morsel.value):
+            _LOGGER.debug("The session cookie of %s has a form restore_session_cookie() would refuse", self._host)
+            return None
+        return morsel.value
+
+    async def restore_session_cookie(self, value: str) -> None:
+        """Put a session cookie of an earlier login into the jar, so the first request can go without login().
+
+        value is what session_cookie() returned. Nothing is sent: whether Comexio still accepts the session shows with
+        the first request (is_logged_in() asks cheaply; a read of an ended session raises
+        ComexioAuthenticationError), and the caller then calls login(). Like login(), it takes the session alone: it
+        waits for a running login and for the requests in flight, and a request made meanwhile waits until the
+        cookie is in the jar, so a login in progress is never overwritten by the old cookie. It replaces the session
+        cookie of the jar (an earlier login's included); a later login() clears the jar as always. The cookie is set
+        for the host of this client only, like the one the login sets, and the client's clock cookie goes with it as
+        at a login.
+
+        A value that is no str is a TypeError; an empty one, one longer than 128 characters or one with a character a
+        cookie value cannot carry unquoted (whitespace, quotes, ',', ';', '=', '/', backslash, control and non-ASCII
+        characters) is a ValueError. Both are raised before anything changes, and the message never names the value. A
+        RuntimeError if the session's cookie jar does not keep the cookie, which is a session made without
+        session_kwargs(): its default jar drops the cookies of a bare IP address.
+
+        SECURITY: the value is a credential, see session_cookie().
+        """
+        _require_session_cookie_value(value)
+        async with self._gate.login():
+            jar = self._session.cookie_jar
+            jar.clear(lambda morsel: morsel.key == _SESSION_COOKIE_NAME)
+            jar.update_cookies({_SESSION_COOKIE_NAME: value}, URL(self._base_url))
+            jar.update_cookies({_CLIENT_TIME_COOKIE_NAME: str(int(time.time()))})
+            if self.session_cookie() != value:
+                raise RuntimeError(
+                    "The cookie jar of the session did not keep the session cookie; "
+                    "create the session with aiocomexio.session_kwargs()"
+                )
+        _LOGGER.debug("Restored a session cookie for %s", self._host)
+
     async def _rsa_login(self) -> None:
         """The login itself; login() holds the session alone around it."""
         _LOGGER.debug("Starting RSA login for %s", self._host)
@@ -834,7 +897,7 @@ class ComexioClient:
         # logged in even if the server rejects these credentials. The jar belongs to this client
         # alone (see session.session_kwargs), so every login starts from an empty one.
         self._session.cookie_jar.clear()
-        self._session.cookie_jar.update_cookies({"comexio-client-time": str(int(time.time()))})
+        self._session.cookie_jar.update_cookies({_CLIENT_TIME_COOKIE_NAME: str(int(time.time()))})
 
         keys = await self._request_json("POST", _LOGIN_PATH, what="Login key request", data={"login_keys": "true"})
         encrypted_password = self._encrypt_password(keys)
@@ -2815,6 +2878,26 @@ class ComexioClient:
             raise _missing_data_error(body, message) from err
 
 
+def _require_session_cookie_value(value: object) -> None:
+    """TypeError / ValueError unless value is one restore_session_cookie() takes; the message never names it."""
+    if not isinstance(value, str):
+        raise TypeError(f"The session cookie must be a str, not {type(value).__name__}")
+    if not value:
+        raise ValueError("The session cookie must not be empty")
+    if len(value) > _SESSION_COOKIE_MAX_LENGTH:
+        raise ValueError(f"The session cookie is longer than {_SESSION_COOKIE_MAX_LENGTH} characters")
+    if not _is_session_cookie_value(value):
+        raise ValueError(
+            "The session cookie contains a character a cookie value cannot carry unquoted "
+            "(whitespace, quote, ',', ';', '=', '/', backslash, control or non-ASCII character)"
+        )
+
+
+def _is_session_cookie_value(value: str) -> bool:
+    """Whether value is within the length and character set a session cookie value may have."""
+    return len(value) <= _SESSION_COOKIE_MAX_LENGTH and _SESSION_COOKIE_VALUE_RE.fullmatch(value) is not None
+
+
 def _rsa_block(public_key: rsa.RSAPublicKey, message: bytes) -> str:
     """One PKCS#1 v1.5 block as zero-padded hex, the way Comexio's login form expects it.
 
@@ -4763,7 +4846,7 @@ def _bare_connection_key(key: ConnectionKey) -> ConnectionKey:
     return key._replace(proxy=None if key.proxy is None else _bare_url(key.proxy), proxy_auth=None)
 
 
-def _bare_url(url: "URL") -> "URL":
+def _bare_url(url: URL) -> URL:
     """The URL without query (the value of an API write), fragment and user info."""
     bare = url.with_query(None).with_fragment(None)
     return bare.with_user(None) if bare.absolute else bare  # a relative URL has no user info, and yarl refuses it

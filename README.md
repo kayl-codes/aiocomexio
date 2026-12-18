@@ -79,6 +79,45 @@ declared charset that is no text encoding (`hex`, `zlib`, ...) or that transform
 (`unicode_escape`, `raw_unicode_escape`, `punycode`, `idna`) counts as undeclared, and a
 `fallback_charset_resolver` of an injected `aiohttp.ClientSession` is not consulted.
 
+### Reusing a login across restarts
+
+A full `login()` takes about 5 s (Comexio's own computing time). A caller that restarts often can keep the session
+and skip it: `ComexioClient.session_cookie()` returns the value of the admin session cookie (`None` without a
+login), and `await ComexioClient.restore_session_cookie(value)` puts it into the cookie jar of a new client, before
+its first request. Nothing is sent by the restore. Comexio accepts the cookie from another connection (the session is
+not bound to a TCP connection), and several sessions run side by side, so a login elsewhere does not end it.
+
+```python
+cookie = client.session_cookie()  # after `await client.login()`; keep it where credentials are kept
+
+new_client = ComexioClient(host, username, password, session=new_session)
+await new_client.restore_session_cookie(cookie)
+if not await new_client.is_logged_in():  # False: Comexio served the login form, the session has ended
+    await new_client.login()
+```
+
+How long Comexio keeps a session is not known to the library: try the cookie and log in again when it is refused.
+`is_logged_in()` is the cheap way to ask and the only check that does not depend on the UI language of Comexio. A
+read made with an ended session never returns an empty result: Comexio answers with its login form, and the read
+raises `ComexioAuthenticationError`. The reads that parse JSON or a scraped page (`get_live_states`,
+`get_io_live_states`, `get_raw_config`, `get_bus_workload`, `get_onewire_status`, `get_knx_dpt_catalog`) recognise
+that form by its German heading "Anmeldung", so with another UI language they raise `ComexioDataError` instead (the
+reads of admin pages and `is_logged_in()` find it by its submit button in any language). A caller that cannot rule
+out a non-German UI asks `is_logged_in()` after such a `ComexioDataError`. Neither method sends the password, and
+`login()` after a restore clears the jar as always.
+
+`restore_session_cookie` takes the session like `login()` does: it waits for a running login and for the requests in
+flight, and a request made meanwhile waits until the cookie is in the jar (the restore is `async` for that reason).
+A value that is no `str` is a `TypeError`; an empty one, one longer than 128 characters or one with a character a
+cookie value cannot carry unquoted (whitespace, `"`, `,`, `;`, `=`, `/`, backslash, control and non-ASCII
+characters) is a `ValueError`, raised before anything changes. `session_cookie()` returns `None` for a cookie that
+would be refused, so what it returns can always be restored. A session made without `session_kwargs()` drops the
+cookies of a bare IP address, which the restore reports as a `RuntimeError`.
+
+**The cookie is a credential** (the whole admin session): store it like the password, and keep it out of logs,
+diagnostics and error texts. The library never writes it anywhere, and no error text, `repr` or log line of the client
+contains it.
+
 ### HTTPS with a pinned certificate
 
 Comexio serves HTTPS with a self-signed certificate, so the client pins its SHA-256 fingerprint
