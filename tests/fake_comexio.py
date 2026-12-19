@@ -15,8 +15,9 @@ from tests.common import load_fixture
 USERNAME = "admin"
 PASSWORD = "sécret"  # non-ASCII but ISO-8859-1, like the real login form allows
 SALT = "Salz"
-SESSION_COOKIE = "PHPSESSID"
-SESSION_VALUE = "logged-in"
+# The real cookie's name and length (a session cookie, 32 characters); the value is made up.
+SESSION_COOKIE = "comexio_session_id"
+SESSION_VALUE = "SYNTHETIC-SESSION-0123456789abcd"
 
 LOGIN_PATH = "/board/home/login/"
 ADMIN_PATH = "/admin/"

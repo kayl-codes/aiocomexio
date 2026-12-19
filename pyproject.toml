@@ -27,6 +27,7 @@ classifiers = [
 dependencies = [
     "aiohttp>=3.11",
     "cryptography>=42.0.0",
+    "yarl>=1.17",  # imported directly (the URL a cookie belongs to); aiohttp needs it anyway
 ]
 
 [project.urls]

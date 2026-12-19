@@ -13,6 +13,7 @@ source = { editable = "." }
 dependencies = [
     { name = "aiohttp" },
     { name = "cryptography" },
+    { name = "yarl" },
 ]
 
 [package.optional-dependencies]
@@ -39,6 +40,7 @@ requires-dist = [
     { name = "pytest-cov", marker = "extra == 'dev'", specifier = "==7.1.0" },
     { name = "ruff", marker = "extra == 'dev'", specifier = "==0.16.6" },
     { name = "syrupy", marker = "extra == 'dev'", specifier = "==6.1.1" },
+    { name = "yarl", specifier = ">=1.17" },
 ]
 provides-extras = ["dev"]
 
