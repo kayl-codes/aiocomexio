@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "aiocomexio"
-version = "0.18.0"
+version = "0.19.0"
 description = "Asyncio-native Python client for the Comexio IO-Server"
 readme = "README.md"
 license = "MIT"
@@ -13,7 +13,7 @@ requires-python = ">=3.13"
 authors = [{ name = "kayl-codes" }]
 keywords = ["comexio", "home-automation", "building-automation", "asyncio"]
 classifiers = [
-    "Development Status :: 4 - Beta",
+    "Development Status :: 5 - Production/Stable",
     "Framework :: AsyncIO",
     "Intended Audience :: Developers",
     "Programming Language :: Python :: 3.13",
